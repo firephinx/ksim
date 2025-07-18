@@ -21,6 +21,7 @@ import attrs
 import jax
 import jax.numpy as jnp
 import xax
+import mujoco
 from jaxtyping import Array, PRNGKeyArray
 
 from ksim.types import PhysicsModel
