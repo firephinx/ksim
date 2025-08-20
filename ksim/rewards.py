@@ -33,6 +33,9 @@ __all__ = [
     "ForcePenalty",
     "SinusoidalGaitReward",
     "BaseHeightTrackingReward",
+    "JointVelocityPenalty",
+    "JointAccelerationPenalty",
+    "CtrlPenalty"
 ]
 
 import logging
@@ -148,6 +151,30 @@ class StatefulReward(Reward):
             reward carry for the next timestep.
         """
 
+@attrs.define(frozen=True, kw_only=True)
+class CtrlPenalty(Reward):
+    """Penalty for large torque commands."""
+
+    norm: xax.NormType = attrs.field(default="l2")
+    scales: tuple[float, ...] | None = attrs.field(default=None)
+
+    def get_reward(self, trajectory: Trajectory) -> Array:
+        ctrl = trajectory.ctrl
+        if self.scales is not None:
+            ctrl = ctrl / jnp.array(self.scales)
+        return xax.get_norm(ctrl, self.norm).mean(axis=-1)
+
+    @classmethod
+    def create(cls, model: PhysicsModel, scale: float = -1.0, scale_by_curriculum: bool = False) -> Self:
+        ctrl_min = model.actuator_ctrlrange[..., 0]
+        ctrl_max = model.actuator_ctrlrange[..., 1]
+        ctrl_range = (ctrl_max - ctrl_min) / 2.0
+        ctrl_range_list = ctrl_range.flatten().tolist()
+        return cls(
+            scales=tuple(ctrl_range_list),
+            scale=scale,
+            scale_by_curriculum=scale_by_curriculum,
+        )
 
 @attrs.define(frozen=True, kw_only=True)
 class StayAliveReward(Reward):
@@ -351,6 +378,35 @@ class ActionVelocityPenalty(Reward):
 
         mask = jnp.arange(len(penalty)) >= 1
         penalty = jnp.where(mask, penalty, 0.0)
+        return penalty
+    
+@attrs.define(frozen=True, kw_only=True)
+class JointVelocityPenalty(Reward):
+    """Penalty for how fast the joint angular velocities are changing."""
+
+    norm: xax.NormType = attrs.field(default="l2", validator=norm_validator)
+
+    def get_reward(self, trajectory: Trajectory) -> Array:
+        qpos = trajectory.qpos[..., 7:]
+        qpos_zp = jnp.pad(qpos, ((1, 0), (0, 0)), mode="edge")
+        done = jnp.pad(trajectory.done, ((1, 0),), mode="edge")[..., :-1, None]
+        qvel = jnp.where(done, 0.0, qpos_zp[..., 1:, :] - qpos_zp[..., :-1, :])
+        return xax.get_norm(qvel, self.norm).mean(axis=-1)
+
+
+@attrs.define(frozen=True, kw_only=True)
+class JointAccelerationPenalty(Reward):
+    """Penalty for high joint accelerations."""
+
+    norm: xax.NormType = attrs.field(default="l2", validator=norm_validator)
+
+    def get_reward(self, trajectory: Trajectory) -> Array:
+        qpos = trajectory.qpos[..., 7:]
+        qpos_zp = jnp.pad(qpos, ((2, 0), (0, 0)), mode="edge")
+        done = jnp.pad(trajectory.done, ((2, 0),), mode="edge")[..., :-1, None]
+        qvel = jnp.where(done, 0.0, qpos_zp[..., 1:, :] - qpos_zp[..., :-1, :])
+        qacc = jnp.where(done[..., 1:, :], 0.0, qvel[..., 1:, :] - qvel[..., :-1, :])
+        penalty = xax.get_norm(qacc, self.norm).mean(axis=-1)
         return penalty
 
 
